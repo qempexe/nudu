@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::mounts::MountTable;
+use crate::mounts::{self, MountTable};
 use crate::scan::{self, Entry, Kind, Progress, ScanOptions};
 use crate::tree;
 
@@ -89,7 +89,9 @@ fn remove_tree(path: &Path, mounts: &MountTable) -> io::Result<()> {
         // Files, and symlinks themselves (never what they point to).
         return fs::remove_file(path);
     }
-    if mounts.at(path).is_some() {
+    // The table catches old kernels, the kernel catches drives mounted
+    // after the table was read.
+    if mounts.at(path).is_some() || mounts::is_mount_root(path) == Some(true) {
         return Err(io::Error::other(format!(
             "{} is a mount point, left untouched",
             path.display()

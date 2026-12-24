@@ -12,7 +12,7 @@ use crate::age::{self, Cold};
 use crate::delete;
 use crate::filter::Filter;
 use crate::fsinfo::FsInfo;
-use crate::mounts::{Drive, MountTable};
+use crate::mounts::{self, Drive, MountTable};
 use crate::owners::{self, Owner};
 use crate::scan::{self, Entry, Kind, MountUsage, ScanOptions, Skipped};
 use crate::scanning;
@@ -122,7 +122,7 @@ pub struct App {
     /// A scan waiting to run (see `Job`).
     job: Option<Job>,
     /// The mount table when we last looked, to notice drives coming and going.
-    mounts_seen: String,
+    mounts_seen: Vec<u8>,
     /// The drive mounted most recently while nudu was open (`g` opens it).
     pub new_drive: Option<PathBuf>,
     /// The drives popup, when open.
@@ -162,7 +162,7 @@ impl App {
             deleting_marks: false,
             message: None,
             job: None,
-            mounts_seen: read_mounts(),
+            mounts_seen: mounts::read_raw(),
             new_drive: None,
             drives: None,
             show_owners: false,
@@ -369,7 +369,7 @@ impl App {
     /// and where, because it is usually outside the folder on screen
     /// (USB sticks land in /run/media/<you>/...).
     fn check_mounts(&mut self) {
-        let now_raw = read_mounts();
+        let now_raw = mounts::read_raw();
         if now_raw == self.mounts_seen {
             return;
         }
@@ -984,7 +984,7 @@ impl App {
         self.filter = None;
         self.marks.clear();
         self.fs = FsInfo::for_path(&self.root_path);
-        self.mounts_seen = read_mounts();
+        self.mounts_seen = mounts::read_raw();
         *self.list.offset_mut() = 0;
         self.refresh_order();
         self.select_row(0);
@@ -1030,7 +1030,7 @@ impl App {
             }
         }
 
-        self.mounts_seen = read_mounts();
+        self.mounts_seen = mounts::read_raw();
         self.fs = FsInfo::for_path(&self.root_path);
         self.refresh_order();
         self.select_row(row);
@@ -1087,11 +1087,6 @@ impl App {
         let row = self.row_of(left).unwrap_or(0);
         self.select_row(row);
     }
-}
-
-/// The raw mount table, compared as a whole to notice any change.
-fn read_mounts() -> String {
-    std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default()
 }
 
 /// `"USB was unmounted · Rescanned · …"`, or just the summary.

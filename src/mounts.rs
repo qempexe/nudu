@@ -7,7 +7,9 @@
 //! mounted where, from /proc/self/mountinfo.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +47,21 @@ impl Mount {
     }
 }
 
+/// The raw mount table of the running system.
+pub fn read_raw() -> Vec<u8> {
+    fs::read("/proc/self/mountinfo").unwrap_or_default()
+}
+
+/// Asks the kernel whether something is mounted exactly at `path`. Unlike
+/// a `MountTable`, this can't be outdated. `None` on kernels before 5.8.
+pub fn is_mount_root(path: &Path) -> Option<bool> {
+    use rustix::fs::{AtFlags, CWD, StatxAttributes, StatxFlags, statx};
+    let stat = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::empty()).ok()?;
+    stat.stx_attributes_mask
+        .contains(StatxAttributes::MOUNT_ROOT)
+        .then(|| stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
+}
+
 #[derive(Debug, Default)]
 pub struct MountTable {
     mounts: Vec<Mount>,
@@ -55,9 +72,7 @@ pub struct MountTable {
 impl MountTable {
     /// Reads the mount table of the running system.
     pub fn load() -> Self {
-        fs::read_to_string("/proc/self/mountinfo")
-            .map(|text| Self::parse(&text))
-            .unwrap_or_default()
+        Self::parse(read_raw())
     }
 
     /// Parses the contents of a mountinfo file. Each line looks like:
@@ -66,27 +81,31 @@ impl MountTable {
     /// 27 26 0:25 /@home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p2 rw,subvol=/@home
     /// id parent dev root  point options   [tags] - type  source         super-options
     /// ```
-    pub fn parse(text: &str) -> Self {
+    ///
+    /// Works on bytes: a drive label can hold bytes that are not valid
+    /// UTF-8, and one odd name must not hide every other mount.
+    pub fn parse(text: impl AsRef<[u8]>) -> Self {
         let mut table = Self::default();
-        for line in text.lines() {
-            let Some((left, right)) = line.split_once(" - ") else {
+        for line in text.as_ref().split(|&b| b == b'\n') {
+            let fields: Vec<&[u8]> = line
+                .split(|&b| b == b' ')
+                .filter(|f| !f.is_empty())
+                .collect();
+            // A lone `-` ends the optional tags; fields before it are fixed.
+            let Some(dash) = fields.iter().skip(6).position(|f| *f == b"-") else {
                 continue;
             };
-            let left: Vec<&str> = left.split_whitespace().collect();
-            let mut right = right.split_whitespace();
-            let (Some(dev), Some(point)) = (left.get(2), left.get(4)) else {
+            let right = &fields[6 + dash + 1..];
+            let (Some(fs_type), Some(source)) = (right.first(), right.get(1)) else {
                 continue;
             };
-            let (Some(fs_type), Some(source)) = (right.next(), right.next()) else {
-                continue;
-            };
-            let options = right.next().unwrap_or_default();
+            let lossy = |field: &[u8]| String::from_utf8_lossy(field).into_owned();
             let mount = Mount {
-                point: PathBuf::from(unescape(point)),
-                fs_type: fs_type.to_string(),
-                source: unescape(source),
-                dev: dev.to_string(),
-                options: options.to_string(),
+                point: PathBuf::from(OsString::from_vec(unescape(fields[4]))),
+                fs_type: lossy(fs_type),
+                source: lossy(&unescape(source)),
+                dev: lossy(fields[2]),
+                options: right.get(2).map(|o| lossy(o)).unwrap_or_default(),
             };
             // Later lines are mounted on top of earlier ones at the same
             // point, so the last one wins.
@@ -245,13 +264,23 @@ pub fn is_snapshot_dir(path: &Path) -> bool {
     )
 }
 
-/// mountinfo writes spaces, tabs and backslashes in paths as octal escapes.
-fn unescape(field: &str) -> String {
-    field
-        .replace("\\040", " ")
-        .replace("\\011", "\t")
-        .replace("\\012", "\n")
-        .replace("\\134", "\\")
+/// mountinfo writes spaces, tabs, backslashes and `#` as octal escapes,
+/// like `\040` for a space.
+fn unescape(field: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let Some((&first, tail)) = rest.split_first() {
+        if first == b'\\'
+            && let Some([a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7']) = tail.get(..3)
+        {
+            out.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+            rest = &tail[3..];
+        } else {
+            out.push(first);
+            rest = tail;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -326,6 +355,28 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn one_odd_mount_name_does_not_hide_the_others() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let raw = b"22 1 0:25 / / rw shared:1 - btrfs /dev/sda2 rw\n\
+            30 22 8:17 / /media/caf\xe9\\040\\0431 rw - ext4 /dev/sdb1 rw\n";
+        let t = MountTable::parse(raw);
+        assert_eq!(t.at(Path::new("/")).unwrap().fs_type, "btrfs");
+        let odd = Path::new(OsStr::from_bytes(b"/media/caf\xe9 #1"));
+        assert_eq!(t.at(odd).unwrap().fs_type, "ext4");
+    }
+
+    #[test]
+    fn asks_the_kernel_about_mount_points() {
+        // None on old kernels, but never a wrong answer.
+        assert_ne!(is_mount_root(Path::new("/proc")), Some(false));
+        assert_ne!(
+            is_mount_root(&std::env::temp_dir().join("nope")),
+            Some(true)
+        );
     }
 
     #[test]
@@ -418,7 +469,7 @@ mod tests {
     fn notices_new_and_removed_drives() {
         let without = MountTable::parse(SAMPLE);
         let usb = "40 26 8:33 / /run/media/me/USB rw shared:9 - vfat /dev/sdc1 rw\n";
-        let with = MountTable::parse(&format!("{SAMPLE}{usb}"));
+        let with = MountTable::parse(format!("{SAMPLE}{usb}"));
 
         // Plugging it in: `with` is now, `without` is before.
         let added = with.added_since(&without);
