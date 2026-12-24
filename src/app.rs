@@ -731,7 +731,9 @@ impl App {
             .map(|(path, _)| path.clone())
             .collect();
 
-        let (mut done, mut freed, mut shared) = (0usize, 0u64, 0u64);
+        let mut done = 0usize;
+        let (mut gone, mut shared) = (0u64, 0u64);
+        let mut links = delete::Links::default();
         let mut failed: Option<(String, io::Error)> = None;
         for path in &targets {
             // Looked up again each time: every delete shifts indexes.
@@ -742,10 +744,16 @@ impl App {
             let Some(dir_path) = path.parent() else {
                 continue;
             };
-            shared += tree::entry_at(&self.root, &trail).children[index].shared;
-            let outcome =
-                delete::delete(&mut self.root, &trail, dir_path, index, &self.settings.scan);
-            freed += outcome.freed;
+            let outcome = delete::delete(
+                &mut self.root,
+                &trail,
+                dir_path,
+                index,
+                &self.settings.scan,
+                &mut links,
+            );
+            gone += outcome.gone;
+            shared += outcome.shared;
             match outcome.error {
                 None => done += 1,
                 Some(e) => {
@@ -767,16 +775,8 @@ impl App {
         self.fs = FsInfo::for_path(&self.root_path);
 
         let items = if done == 1 { "item" } else { "items" };
-        let freed = if shared > 0 {
-            self.shared_stale = true;
-            format!(
-                "about {} ({} was shared and stays on disk)",
-                human_size(freed.saturating_sub(shared)),
-                human_size(shared.min(freed))
-            )
-        } else {
-            human_size(freed)
-        };
+        self.shared_stale |= shared > 0;
+        let freed = freed_text(gone, shared, links.still_used());
         match failed {
             None => self.note(&format!("Deleted {done} {items} · freed {freed}"), false),
             Some((name, e)) => self.note(
@@ -817,33 +817,25 @@ impl App {
     /// Deletes for real, then fixes totals, cursor and the header.
     fn perform_delete(&mut self, index: usize) {
         let name = self.child(index).name.to_string_lossy().into_owned();
-        // Shared data stays on disk for whoever else uses it.
-        let shared = self.child(index).shared;
         let row = self.list.selected().unwrap_or(0);
         let dir_path = self.current_path();
 
+        let mut links = delete::Links::default();
         let outcome = delete::delete(
             &mut self.root,
             &self.trail,
             &dir_path,
             index,
             &self.settings.scan,
+            &mut links,
         );
 
         self.refresh_order();
         self.select_row(row);
         self.fs = FsInfo::for_path(&self.root_path);
 
-        let freed = if shared > 0 {
-            self.shared_stale = true;
-            format!(
-                "about {} ({} was shared and stays on disk)",
-                human_size(outcome.freed.saturating_sub(shared)),
-                human_size(shared.min(outcome.freed))
-            )
-        } else {
-            human_size(outcome.freed)
-        };
+        self.shared_stale |= outcome.shared > 0;
+        let freed = freed_text(outcome.gone, outcome.shared, links.still_used());
         match outcome.error {
             None => self.note(&format!("Deleted {name} · freed {freed}"), false),
             Some(e) => self.note(
@@ -1089,6 +1081,22 @@ impl App {
     }
 }
 
+/// What a delete gave back, and why it may be less than the size shown:
+/// `1.2 GiB`, `about 0 B (50.0 MiB was shared and stays on disk)`.
+fn freed_text(gone: u64, shared: u64, linked: u64) -> String {
+    let linked = linked.min(gone);
+    let shared = shared.min(gone - linked);
+    let size = human_size(gone - linked - shared);
+    match (shared, linked) {
+        (0, 0) => size,
+        (0, _) => format!("{size} ({} has another hard link)", human_size(linked)),
+        _ => format!(
+            "about {size} ({} was shared and stays on disk)",
+            human_size(shared + linked)
+        ),
+    }
+}
+
 /// `"USB was unmounted · Rescanned · …"`, or just the summary.
 fn with_reason(reason: Option<String>, summary: String) -> String {
     match reason {
@@ -1330,6 +1338,22 @@ mod tests {
         assert!(app.confirm.is_none());
         press(&mut app, KeyCode::Char('y'));
         assert!(app.deleting.is_none());
+    }
+
+    #[test]
+    fn says_what_a_delete_really_freed() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(freed_text(5 * MIB, 0, 0), "5.0 MiB");
+        assert_eq!(
+            freed_text(5 * MIB, 0, 2 * MIB),
+            "3.0 MiB (2.0 MiB has another hard link)"
+        );
+        assert_eq!(
+            freed_text(5 * MIB, 5 * MIB, 0),
+            "about 0 B (5.0 MiB was shared and stays on disk)"
+        );
+        // A second link of a file is listed as 0 bytes: never below zero.
+        assert_eq!(freed_text(0, 0, MIB), "0 B");
     }
 
     #[test]
