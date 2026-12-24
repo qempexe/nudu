@@ -107,15 +107,18 @@ impl Cold {
     }
 }
 
+/// The time right now, in Unix seconds.
+pub fn clock() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 /// "Now", fixed once per run so every age is measured from the same moment.
 pub fn now() -> i64 {
     static NOW: OnceLock<i64> = OnceLock::new();
-    *NOW.get_or_init(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
-    })
+    *NOW.get_or_init(clock)
 }
 
 /// Compact age for the list: `now`, `5m`, `3h`, `4d`, `2mo`, `3y`.

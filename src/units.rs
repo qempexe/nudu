@@ -45,6 +45,12 @@ pub fn group_digits(n: u64) -> String {
     out
 }
 
+/// `1 item`, `412 204 items`.
+pub fn count_items(n: u64) -> String {
+    let noun = if n == 1 { "item" } else { "items" };
+    format!("{} {noun}", group_digits(n))
+}
+
 /// How long ago `then` was, relative to `now` (both Unix seconds).
 pub fn relative_time(now: i64, then: i64) -> String {
     let secs = now - then;
@@ -78,6 +84,8 @@ mod tests {
     #[test]
     fn groups_digits() {
         assert_eq!(group_digits(7), "7");
+        assert_eq!(count_items(1), "1 item");
+        assert_eq!(count_items(0), "0 items");
         assert_eq!(group_digits(1000), "1\u{2009}000");
         assert_eq!(group_digits(412204), "412\u{2009}204");
     }

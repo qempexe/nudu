@@ -30,7 +30,7 @@ use crate::fsinfo::FsInfo;
 use crate::owners::Owner;
 use crate::scan::{Entry, Kind, Skipped};
 use crate::scanning::Snapshot;
-use crate::units::{group_digits, human_size, relative_time};
+use crate::units::{count_items, group_digits, human_size, relative_time};
 
 /// Main accent color (bars, badge, key hints).
 const ACCENT: Color = Color::Blue;
@@ -220,7 +220,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             Span::raw(" "),
             Span::styled(human_size(dir.disk), Style::new().bold()),
             Span::styled(" · ", Style::new().fg(MUTED)),
-            Span::raw(format!("{} items ", group_digits(dir.items))),
+            Span::raw(format!("{} ", count_items(dir.items))),
         ]),
     };
     let arrow = if app.sort.descending() { "↓" } else { "↑" };
@@ -687,7 +687,7 @@ fn entry_details(e: &Entry, app: &App, width: usize) -> Vec<Line<'static>> {
         let style = Style::new().fg(owner_color(e.owner));
         lines.extend(field_wrapped("Owner", &e.owner.label(), width, style));
     }
-    lines.push(field("Modified", relative_time(app.now, e.mtime)));
+    lines.push(field("Modified", relative_time(age::clock(), e.mtime)));
     let bucket = Bucket::of(e.mtime);
     lines.push(Line::from(vec![
         Span::styled(format!(" {:<11}", "Heat"), Style::new().fg(MUTED)),
@@ -1456,8 +1456,7 @@ fn draw_confirm_marks(frame: &mut Frame, app: &App) {
     lines.push(Line::default());
     lines.push(field("  Size", format!("{} on disk", human_size(size))));
     if items > 0 {
-        let noun = if items == 1 { "item" } else { "items" };
-        lines.push(field("  Inside", format!("{} {noun}", group_digits(items))));
+        lines.push(field("  Inside", count_items(items)));
     }
     if shared > 0 {
         lines.push(field(
@@ -1531,7 +1530,10 @@ fn draw_deleting_marks(frame: &mut Frame, app: &App) {
         Line::default(),
         Line::from(vec![
             Span::styled("  ⠿ ", Style::new().fg(Color::Red).bold()),
-            Span::raw(format!("{} marked items", app.marked_entries().len())),
+            Span::raw(match app.marked_entries().len() {
+                1 => "1 marked item".to_string(),
+                n => format!("{n} marked items"),
+            }),
         ]),
     ];
     let title = Line::from(Span::styled(

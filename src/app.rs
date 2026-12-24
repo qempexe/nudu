@@ -8,7 +8,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::ListState;
 
-use crate::age::{self, Cold};
+use crate::age::Cold;
 use crate::delete;
 use crate::filter::Filter;
 use crate::fsinfo::FsInfo;
@@ -94,8 +94,6 @@ pub struct App {
     /// Type and fullness of the scanned filesystem, for the header.
     pub fs: Option<FsInfo>,
     pub settings: Settings,
-    /// "Now", fixed at startup, for "3 days ago" style times.
-    pub now: i64,
     /// `a`: color bars by age instead of the accent color.
     pub heat: bool,
     /// `A`: only show data older than this, sized by how much of it there is.
@@ -146,11 +144,9 @@ pub struct OwnersView {
 
 impl App {
     pub fn new(root: Entry, root_path: PathBuf, fs: Option<FsInfo>, settings: Settings) -> Self {
-        let now = age::now();
         let mut app = Self {
             fs,
             settings,
-            now,
             heat: false,
             cold: None,
             exclusive: false,
@@ -1044,9 +1040,9 @@ impl App {
         self.select_row(row);
         let dir = self.current_dir();
         let summary = format!(
-            "Rescanned · {} · {} items",
+            "Rescanned · {} · {}",
             human_size(dir.disk),
-            crate::units::group_digits(dir.items)
+            crate::units::count_items(dir.items)
         );
         self.note(&with_reason(reason, summary), false);
         Ok(())
