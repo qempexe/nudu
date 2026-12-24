@@ -54,11 +54,11 @@ pub fn can_share(fs_type: &str) -> bool {
     matches!(fs_type, "btrfs" | "xfs" | "bcachefs")
 }
 
-/// Bytes of `path`'s data that are shared with other files, capped at
-/// `disk` (its space on disk, which can be less for compressed data).
+/// Bytes of `path`'s space on disk (`disk`) that are shared with other files.
 pub fn shared_bytes(path: &Path, disk: u64) -> io::Result<u64> {
     let file = File::open(path)?;
     let mut shared = 0u64;
+    let mut mapped = 0u64;
     let mut start = 0u64;
 
     loop {
@@ -82,19 +82,31 @@ pub fn shared_bytes(path: &Path, disk: u64) -> io::Result<u64> {
 
         let found = &req.extents[..req.mapped_extents as usize];
         for extent in found {
+            mapped += extent.length;
             if extent.flags & FIEMAP_EXTENT_SHARED != 0 {
                 shared += extent.length;
             }
         }
         match found.last() {
-            Some(last) if last.flags & FIEMAP_EXTENT_LAST == 0 => {
+            // An empty extent would make us ask for the same one forever.
+            Some(last) if last.flags & FIEMAP_EXTENT_LAST == 0 && last.length > 0 => {
                 start = last.logical + last.length;
             }
             // Done: the last extent was reached, or the file has none.
             _ => break,
         }
     }
-    Ok(shared.min(disk))
+    Ok(on_disk(shared, mapped, disk))
+}
+
+/// Extents have uncompressed lengths, so on a compressed file they add up
+/// to more than it takes on disk. Scale the shared part down to match:
+/// half of the data shared means half of `disk` shared.
+fn on_disk(shared: u64, mapped: u64, disk: u64) -> u64 {
+    if mapped <= disk {
+        return shared;
+    }
+    (u128::from(shared) * u128::from(disk) / u128::from(mapped)) as u64
 }
 
 #[cfg(test)]
@@ -117,5 +129,14 @@ mod tests {
             assert_eq!(shared, 0);
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn compressed_files_scale_the_shared_part() {
+        // 100 of data in 40 on disk, half of it shared: 20, not all 40.
+        assert_eq!(on_disk(50, 100, 40), 20);
+        assert_eq!(on_disk(100, 100, 40), 40);
+        assert_eq!(on_disk(30, 100, 100), 30);
+        assert_eq!(on_disk(0, 0, 0), 0);
     }
 }
