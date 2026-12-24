@@ -1049,6 +1049,10 @@ impl App {
     /// and rescan it. If even the scan root is gone, start over from its
     /// nearest existing parent.
     fn recover(&mut self, reason: String) {
+        // An open delete prompt points into the folder that is gone. The same
+        // index in the folder we land in is something else entirely.
+        self.confirm = None;
+        self.confirm_marks = false;
         while !self.trail.is_empty() && !self.current_path().exists() {
             self.trail.pop();
         }
@@ -1315,6 +1319,22 @@ mod tests {
         let mut app = app();
         press(&mut app, KeyCode::Char(' '));
         assert!(app.marks.is_empty());
+    }
+
+    #[test]
+    fn losing_the_folder_cancels_an_open_delete_prompt() {
+        let mut app = app();
+        app.settings.read_only = false;
+        app.root_path = PathBuf::from("/nudu-no-such-place");
+        app.enter(1); // Steam
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.confirm, Some(0)); // game
+
+        // The drive goes away: nudu climbs out, so index 0 is another file.
+        app.recover("gone".into());
+        assert!(app.confirm.is_none());
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deleting.is_none());
     }
 
     #[test]
