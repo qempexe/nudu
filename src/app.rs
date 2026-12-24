@@ -479,6 +479,22 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return;
         }
+        // Ctrl+C quits from anywhere, like in any terminal program. Other
+        // Ctrl and Alt combinations must not act as the plain letter:
+        // Ctrl+D is not `d`. (The filter has a few of its own.)
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.should_quit = true;
+            return;
+        }
+        let typing = self.filter.as_ref().is_some_and(|f| f.typing);
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char(_))
+            && !typing
+        {
+            return;
+        }
         // While help is open, any key just closes it.
         if self.show_help {
             self.show_help = false;
@@ -517,7 +533,7 @@ impl App {
             return;
         }
         // While typing a filter, keys go into it.
-        if self.filter.as_ref().is_some_and(|f| f.typing) {
+        if typing {
             self.filter_key(key);
             return;
         }
@@ -1354,6 +1370,25 @@ mod tests {
         );
         // A second link of a file is listed as 0 bytes: never below zero.
         assert_eq!(freed_text(0, 0, MIB), "0 B");
+    }
+
+    #[test]
+    fn ctrl_letters_are_not_the_plain_letters() {
+        let ctrl = |app: &mut App, c| {
+            app.handle_event(Event::Key(KeyEvent::new(
+                KeyCode::Char(c),
+                KeyModifiers::CONTROL,
+            )));
+        };
+        let mut app = app();
+        app.settings.read_only = false;
+        ctrl(&mut app, 'd');
+        assert!(app.confirm.is_none());
+        press(&mut app, KeyCode::Char('d'));
+        ctrl(&mut app, 'y');
+        assert!(app.deleting.is_none());
+        ctrl(&mut app, 'c');
+        assert!(app.should_quit && app.sort == Sort::default());
     }
 
     #[test]

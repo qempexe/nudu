@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::owners;
 use crate::scan::{self, Entry, Progress, ScanOptions};
@@ -24,6 +24,10 @@ pub struct Snapshot {
     pub bytes: u64,
     pub errors: u64,
     pub elapsed: Duration,
+}
+
+fn ctrl_c(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
 }
 
 /// How a scan ended.
@@ -82,7 +86,7 @@ pub fn run(terminal: &mut DefaultTerminal, path: &Path, opts: ScanOptions) -> io
             if event::poll(TICK)?
                 && let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
-                && matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+                && (matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) || ctrl_c(&key))
             {
                 progress.cancel.store(true, Ordering::Relaxed);
             }
