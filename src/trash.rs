@@ -164,7 +164,7 @@ fn percent_encode(path: &[u8]) -> String {
 
 /// The local date and time, like `2026-12-24T20:15:00`.
 fn local_time() -> String {
-    let now = crate::age::clock() as libc::time_t;
+    let now = crate::age::clock() as _;
     // SAFETY: `tm` is plain numbers and a pointer, for which all zeroes is a
     // valid value. localtime_r only writes to it, and both pointers are
     // valid for the whole call.
