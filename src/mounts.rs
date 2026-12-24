@@ -132,6 +132,11 @@ impl MountTable {
         self.by_point.get(path).map(|&i| &self.mounts[i])
     }
 
+    /// True when something is mounted at `path` or anywhere below it.
+    pub fn any_inside(&self, path: &Path) -> bool {
+        self.by_point.keys().any(|point| point.starts_with(path))
+    }
+
     /// The mount that contains `path`: the longest mount point above it.
     pub fn containing(&self, path: &Path) -> Option<&Mount> {
         path.ancestors().find_map(|p| self.at(p))

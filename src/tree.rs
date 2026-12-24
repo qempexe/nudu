@@ -61,6 +61,24 @@ pub fn remove_child(root: &mut Entry, trail: &[usize], index: usize) -> Entry {
     gone
 }
 
+/// Adds a child and counts it in every folder on the way down.
+pub fn add_child(root: &mut Entry, trail: &[usize], new: Entry) {
+    let (types, ages) = (new.type_totals(), new.age_totals());
+    adjust(root, trail, |dir| {
+        dir.apparent += new.apparent;
+        dir.disk += new.disk;
+        dir.shared += new.shared;
+        dir.items += new.items + 1;
+        if let Some(t) = &mut dir.types {
+            filetype::add(t, &types);
+        }
+        if let Some(a) = &mut dir.ages {
+            age::add(a, &ages);
+        }
+    });
+    folder_mut(root, trail).children.push(new);
+}
+
 /// Swaps a child for a freshly scanned version and corrects the totals.
 pub fn replace_child(root: &mut Entry, trail: &[usize], index: usize, new: Entry) {
     let old = std::mem::replace(&mut folder_mut(root, trail).children[index], new);
@@ -139,6 +157,17 @@ mod tests {
             "root",
             vec![dir("a", vec![file("x", 10), file("y", 20)]), file("b", 5)],
         )
+    }
+
+    #[test]
+    fn moving_an_entry_keeps_the_grand_total() {
+        let mut root = tree();
+        let (disk, items) = (root.disk, root.items);
+        let x = remove_child(&mut root, &[0], 0); // a/x
+        assert!(root.disk < disk);
+        add_child(&mut root, &[], x);
+        assert_eq!((root.disk, root.items), (disk, items));
+        assert_eq!(root.children.last().unwrap().name, "x");
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod privilege;
 mod scan;
 mod scanning;
 mod sort;
+mod trash;
 mod tree;
 mod ui;
 mod units;

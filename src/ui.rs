@@ -1074,9 +1074,15 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     if !app.marks.is_empty() {
         hints.insert(0, ("Esc", "unmark all"));
         hints.insert(0, ("d", "delete marked"));
+        if !app.is_root {
+            hints.insert(1, ("t", "trash marked"));
+        }
     } else if !app.settings.read_only {
         hints.push(("␣", "mark"));
         hints.push(("d", "delete"));
+        if !app.is_root {
+            hints.push(("t", "trash"));
+        }
     }
     hints.push(("a", if app.heat { "heat off" } else { "heat" }));
     hints.push(("A", "cold"));
@@ -1119,7 +1125,8 @@ const HELP_LEFT: &[(&str, &str)] = &[
     ("g", "new drive"),
     ("/", "filter by name"),
     ("Esc", "clear filter / marks"),
-    ("Space", "mark, d deletes all"),
+    ("Space", "mark for d or t"),
+    ("t", "move to Trash"),
 ];
 
 const HELP_RIGHT: &[(&str, &str)] = &[
@@ -1318,6 +1325,33 @@ fn draw_drives(frame: &mut Frame, app: &mut App) {
 
 // ── Delete popups ───────────────────────────────────────────────────────────
 
+/// What the open prompt does, and its color.
+fn action(to_trash: bool) -> (&'static str, Color) {
+    if to_trash {
+        ("move to Trash", Color::Yellow)
+    } else {
+        ("delete", Color::Red)
+    }
+}
+
+/// The last warning in a prompt: can this be undone?
+fn consequence(to_trash: bool) -> Vec<Line<'static>> {
+    if to_trash {
+        vec![
+            Line::raw("  You can restore it from the Trash."),
+            Line::styled(
+                "  Its space is freed when the Trash is emptied.",
+                Style::new().fg(MUTED),
+            ),
+        ]
+    } else {
+        vec![Line::styled(
+            "  This cannot be undone.",
+            Style::new().fg(Color::Red).bold(),
+        )]
+    }
+}
+
 /// "Are you sure?" before anything is removed.
 fn draw_confirm(frame: &mut Frame, app: &App, index: usize) {
     let entry = app.child(index);
@@ -1349,7 +1383,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, index: usize) {
         lines.push(field("  Items", group_digits(entry.items)));
     }
     // Shared data stays on disk: say what deleting really gives back.
-    if entry.shared > 0 {
+    if entry.shared > 0 && !app.to_trash {
         lines.push(field("  Frees", frees_amount(entry)));
         lines.push(Line::styled(
             format!(
@@ -1392,10 +1426,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, index: usize) {
         ));
     }
     lines.push(Line::default());
-    lines.push(Line::styled(
-        "  This cannot be undone.",
-        Style::new().fg(Color::Red).bold(),
-    ));
+    lines.extend(consequence(app.to_trash));
     if app.is_root {
         lines.push(Line::styled(
             "  Running as root: nothing is protected.",
@@ -1406,17 +1437,21 @@ fn draw_confirm(frame: &mut Frame, app: &App, index: usize) {
 
     let height = lines.len() as u16 + 2;
     let area = centered(frame.area(), width, height);
-    let title = Line::from(Span::styled(" delete ", Style::new().fg(Color::Red).bold()));
+    let (verb, color) = action(app.to_trash);
+    let title = Line::from(Span::styled(
+        format!(" {verb} "),
+        Style::new().fg(color).bold(),
+    ));
     let hint = Line::from(vec![
-        Span::styled(" y ", Style::new().fg(Color::Red).bold()),
-        Span::styled("delete · ", Style::new().fg(MUTED)),
+        Span::styled(" y ", Style::new().fg(color).bold()),
+        Span::styled(format!("{verb} · "), Style::new().fg(MUTED)),
         Span::styled("any other key ", Style::new().fg(ACCENT).bold()),
         Span::styled("cancel ", Style::new().fg(MUTED)),
     ])
     .right_aligned();
     let block = pane(title)
         .title_bottom(hint)
-        .border_style(Style::new().fg(Color::Red));
+        .border_style(Style::new().fg(color));
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -1458,7 +1493,7 @@ fn draw_confirm_marks(frame: &mut Frame, app: &App) {
     if items > 0 {
         lines.push(field("  Inside", count_items(items)));
     }
-    if shared > 0 {
+    if shared > 0 && !app.to_trash {
         lines.push(field(
             "  Frees",
             format!("≥ {}", human_size(size.saturating_sub(shared))),
@@ -1491,10 +1526,7 @@ fn draw_confirm_marks(frame: &mut Frame, app: &App) {
         ));
     }
     lines.push(Line::default());
-    lines.push(Line::styled(
-        "  This cannot be undone.",
-        Style::new().fg(Color::Red).bold(),
-    ));
+    lines.extend(consequence(app.to_trash));
     if app.is_root {
         lines.push(Line::styled(
             "  Running as root: nothing is protected.",
@@ -1505,20 +1537,21 @@ fn draw_confirm_marks(frame: &mut Frame, app: &App) {
 
     let height = lines.len() as u16 + 2;
     let area = centered(frame.area(), width, height);
+    let (verb, color) = action(app.to_trash);
     let title = Line::from(Span::styled(
-        format!(" delete {} marked ", marked.len()),
-        Style::new().fg(Color::Red).bold(),
+        format!(" {verb}: {} marked ", marked.len()),
+        Style::new().fg(color).bold(),
     ));
     let hint = Line::from(vec![
-        Span::styled(" y ", Style::new().fg(Color::Red).bold()),
-        Span::styled("delete all · ", Style::new().fg(MUTED)),
+        Span::styled(" y ", Style::new().fg(color).bold()),
+        Span::styled(format!("{verb} · "), Style::new().fg(MUTED)),
         Span::styled("any other key ", Style::new().fg(ACCENT).bold()),
         Span::styled("cancel ", Style::new().fg(MUTED)),
     ])
     .right_aligned();
     let block = pane(title)
         .title_bottom(hint)
-        .border_style(Style::new().fg(Color::Red));
+        .border_style(Style::new().fg(color));
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -1537,7 +1570,11 @@ fn draw_deleting_marks(frame: &mut Frame, app: &App) {
         ]),
     ];
     let title = Line::from(Span::styled(
-        " deleting ",
+        if app.to_trash {
+            " moving to Trash "
+        } else {
+            " deleting "
+        },
         Style::new().fg(Color::Red).bold(),
     ));
     frame.render_widget(Clear, area);
@@ -1560,7 +1597,11 @@ fn draw_deleting(frame: &mut Frame, app: &App, index: usize) {
         ]),
     ];
     let title = Line::from(Span::styled(
-        " deleting ",
+        if app.to_trash {
+            " moving to Trash "
+        } else {
+            " deleting "
+        },
         Style::new().fg(Color::Red).bold(),
     ));
     frame.render_widget(Clear, area);

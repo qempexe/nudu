@@ -6,6 +6,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Move to Trash (`t`): moves the marked entries or the selected one to the Trash, where your file
+  manager can restore them. Other drives use their own Trash folder. Not available as root
+
 ## [0.2.0] - 2026-11-11
 
 ### Shared data and compression

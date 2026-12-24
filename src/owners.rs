@@ -432,6 +432,12 @@ fn visit(entry: &mut Entry, path: &Path, inherited: Owner, ctx: &Context) {
     });
 }
 
+/// Marks an entry and everything in it as belonging to the Trash.
+pub fn set_trash(entry: &mut Entry) {
+    entry.owner = Owner::Trash;
+    entry.children.iter_mut().for_each(set_trash);
+}
+
 fn folder_owner(dir: &Entry, path: &Path, inherited: Owner, ctx: &Context) -> Owner {
     // The innermost git repo wins, even inside a config folder.
     if dir.children.iter().any(|c| c.name == ".git") {

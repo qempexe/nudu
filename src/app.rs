@@ -17,6 +17,7 @@ use crate::owners::{self, Owner};
 use crate::scan::{self, Entry, Kind, MountUsage, ScanOptions, Skipped};
 use crate::scanning;
 use crate::sort::{Sort, SortKey};
+use crate::trash;
 use crate::tree;
 use crate::ui;
 use crate::units::human_size;
@@ -115,6 +116,9 @@ pub struct App {
     pub confirm_marks: bool,
     /// The marked entries are being deleted right now.
     pub deleting_marks: bool,
+    /// `t`: the open prompt, and the work after it, moves things to the
+    /// Trash instead of deleting them.
+    pub to_trash: bool,
     /// Footer note from the last action.
     pub message: Option<Message>,
     /// A scan waiting to run (see `Job`).
@@ -156,6 +160,7 @@ impl App {
             marks: Vec::new(),
             confirm_marks: false,
             deleting_marks: false,
+            to_trash: false,
             message: None,
             job: None,
             mounts_seen: mounts::read_raw(),
@@ -336,11 +341,20 @@ impl App {
             // A confirmed delete runs right after the "deleting..." frame
             // is on screen, so a big folder never looks frozen.
             if let Some(index) = self.deleting.take() {
-                self.perform_delete(index);
+                if self.to_trash {
+                    let path = self.current_path().join(&self.child(index).name);
+                    self.perform_trash(vec![path]);
+                } else {
+                    self.perform_delete(index);
+                }
                 continue;
             }
             if std::mem::take(&mut self.deleting_marks) {
-                self.perform_marked_delete();
+                if self.to_trash {
+                    self.perform_trash(self.marked_paths());
+                } else {
+                    self.perform_marked_delete();
+                }
                 continue;
             }
             if let Some(job) = self.job.take() {
@@ -567,7 +581,8 @@ impl App {
             KeyCode::Char('n') => self.sort_by(SortKey::Name),
             KeyCode::Char('c') => self.sort_by(SortKey::Items),
             KeyCode::Char('m') => self.sort_by(SortKey::Modified),
-            KeyCode::Char('d') | KeyCode::Delete => self.request_delete(),
+            KeyCode::Char('d') | KeyCode::Delete => self.request_delete(false),
+            KeyCode::Char('t') => self.request_delete(true),
             KeyCode::Char('r') => self.job = Some(Job::Rescan { reason: None }),
             KeyCode::Char('D') => self.open_drives(),
             KeyCode::Char('o') => self.show_owners = !self.show_owners,
@@ -737,11 +752,7 @@ impl App {
     fn perform_marked_delete(&mut self) {
         let here = self.current_path();
         let row = self.list.selected().unwrap_or(0);
-        let targets: Vec<PathBuf> = self
-            .marked_entries()
-            .into_iter()
-            .map(|(path, _)| path.clone())
-            .collect();
+        let targets = self.marked_paths();
 
         let mut done = 0usize;
         let (mut gone, mut shared) = (0u64, 0u64);
@@ -775,16 +786,7 @@ impl App {
             }
         }
         self.marks.clear();
-
-        // Back to the open folder, or the nearest one above it that is left.
-        self.trail = here
-            .ancestors()
-            .find_map(|p| tree::trail_to(&self.root, &self.root_path, p))
-            .unwrap_or_default();
-        self.refresh_order();
-        *self.list.offset_mut() = 0;
-        self.select_row(row);
-        self.fs = FsInfo::for_path(&self.root_path);
+        self.return_to(&here, row);
 
         let items = if done == 1 { "item" } else { "items" };
         self.shared_stale |= shared > 0;
@@ -798,12 +800,93 @@ impl App {
         }
     }
 
-    /// `d`: ask before deleting the marked entries, or the selected one.
-    fn request_delete(&mut self) {
+    /// The paths a batch works on, without the marks it would ignore.
+    fn marked_paths(&self) -> Vec<PathBuf> {
+        self.marked_entries()
+            .into_iter()
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// Moves `targets` to the Trash. Their space is not free until the
+    /// Trash is emptied, so when the Trash is part of the scan they show
+    /// up there and the totals stay the same.
+    fn perform_trash(&mut self, targets: Vec<PathBuf>) {
+        let here = self.current_path();
+        let row = self.list.selected().unwrap_or(0);
+        let mounts = MountTable::load();
+        let (mut moved, mut size) = (Vec::new(), 0u64);
+        let mut failed: Option<(String, io::Error)> = None;
+        for path in &targets {
+            let Some(mut trail) = tree::trail_to(&self.root, &self.root_path, path) else {
+                continue;
+            };
+            let Some(index) = trail.pop() else { continue };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            match trash::put(path, &mounts) {
+                Ok(target) => {
+                    let mut entry = tree::remove_child(&mut self.root, &trail, index);
+                    size += entry.disk;
+                    moved.push(name.into_owned());
+                    if let Some(files) = target.parent()
+                        && let Some(trail) = tree::trail_to(&self.root, &self.root_path, files)
+                    {
+                        entry.name = target.file_name().unwrap_or_default().to_owned();
+                        owners::set_trash(&mut entry);
+                        tree::add_child(&mut self.root, &trail, entry);
+                    }
+                }
+                Err(e) => {
+                    failed.get_or_insert((name.into_owned(), e));
+                }
+            }
+        }
+        self.marks.clear();
+        self.return_to(&here, row);
+
+        let what = match &moved[..] {
+            [name] => name.clone(),
+            names => format!("{} items", names.len()),
+        };
+        let done = format!(
+            "Moved {what} to the Trash · {} is freed when you empty it",
+            human_size(size)
+        );
+        match failed {
+            None => self.note(&done, false),
+            Some((name, e)) if moved.is_empty() => {
+                self.note(&format!("Could not move {name} to the Trash: {e}"), true)
+            }
+            Some((name, e)) => self.note(&format!("{done} · but not {name}: {e}"), true),
+        }
+    }
+
+    /// After a batch: back to the open folder, or the nearest one above it
+    /// that is left. Found by path, because the indexes may have shifted.
+    fn return_to(&mut self, here: &std::path::Path, row: usize) {
+        self.trail = here
+            .ancestors()
+            .find_map(|p| tree::trail_to(&self.root, &self.root_path, p))
+            .unwrap_or_default();
+        self.refresh_order();
+        *self.list.offset_mut() = 0;
+        self.select_row(row);
+        self.fs = FsInfo::for_path(&self.root_path);
+    }
+
+    /// `d` and `t`: ask before deleting the marked entries, or the selected
+    /// one, or before moving them to the Trash.
+    fn request_delete(&mut self, to_trash: bool) {
         if self.settings.read_only {
             self.note("Read-only mode: deleting is turned off.", true);
             return;
         }
+        if to_trash && self.is_root {
+            // Root's files in your Trash could not be emptied by you.
+            self.note("The Trash is only for your own files, not for root.", true);
+            return;
+        }
+        self.to_trash = to_trash;
         if !self.marks.is_empty() {
             if self.marked_entries().is_empty() {
                 self.marks.clear();
@@ -1392,7 +1475,7 @@ mod tests {
     #[test]
     fn random_keys_at_random_sizes_never_crash() {
         use ratatui::{Terminal, backend::TestBackend};
-        let keys: Vec<KeyCode> = " qjklhsncmdyoOaAxrgD?/S<Ge"
+        let keys: Vec<KeyCode> = " qjklhsncmdytoOaAxrgD?/S<Ge"
             .chars()
             .map(KeyCode::Char)
             .chain([
@@ -1418,6 +1501,7 @@ mod tests {
         };
         let mut app = app();
         app.settings.read_only = false;
+        app.is_root = false;
         app.root.children[1].shared = 40;
         app.root.shared = 40;
         for _ in 0..2_000 {
@@ -1432,6 +1516,23 @@ mod tests {
             app.should_quit = false;
             app.relaunch_sudo = false;
         }
+    }
+
+    #[test]
+    fn t_asks_to_trash_but_never_as_root() {
+        let mut app = app();
+        app.settings.read_only = false;
+        app.is_root = true;
+        press(&mut app, KeyCode::Char('t'));
+        assert!(app.confirm.is_none());
+
+        app.is_root = false;
+        press(&mut app, KeyCode::Char('t'));
+        assert!(app.confirm.is_some() && app.to_trash);
+        press(&mut app, KeyCode::Char('n'));
+        // d after a cancelled t is a real delete again, and says so.
+        press(&mut app, KeyCode::Char('d'));
+        assert!(app.confirm.is_some() && !app.to_trash);
     }
 
     #[test]
