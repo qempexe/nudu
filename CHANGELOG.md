@@ -6,9 +6,23 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Added
 - Move to Trash (`t`): moves the marked entries or the selected one to the Trash, where your file
   manager can restore them. Other drives use their own Trash folder. Not available as root
+- `Ctrl+C` quits, also while scanning
+
+### Fixed
+- An open delete prompt is cancelled when its folder disappears (a drive was unmounted). Before, it
+  could point at another file
+- Mounted drives stay protected from deleting when a mount has a name that is not valid UTF-8, or
+  when a drive is mounted after the delete started
+- Freed space is right for files with several hard links and for deletes that only partly worked
+- Shared data on compressed btrfs was counted too high
+- `Ctrl` with a letter no longer acts as the plain letter: `Ctrl+D` opened the delete prompt
+- The owners and drives popups crashed nudu in very short windows
+- Files newer than the start of nudu showed as changed "in the future" after a rescan
 
 ## [0.2.0] - 2026-11-11
 
@@ -72,6 +86,7 @@ First release.
 - `install.sh` installs to `/usr/local/bin` so `sudo nudu` works
 - `S` restarts nudu with sudo when folders were unreadable; a `root` badge shows root mode
 
-[Unreleased]: https://github.com/qempexe/nudu/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/qempexe/nudu/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/qempexe/nudu/releases/tag/v0.3.0
 [0.2.0]: https://github.com/qempexe/nudu/releases/tag/v0.2.0
 [0.1.0]: https://github.com/qempexe/nudu/releases/tag/v0.1.0

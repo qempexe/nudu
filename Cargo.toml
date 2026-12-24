@@ -1,12 +1,11 @@
 [package]
 name = "nudu"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "nudu (new du): a terminal disk usage analyzer with file ownership, filesystem-aware sizes and age heat"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/qempexe/nudu"
-homepage = "https://github.com/qempexe/nudu"
 keywords = ["disk-usage", "du", "tui", "terminal", "btrfs"]
 categories = ["command-line-utilities", "filesystem"]
 # Oldest Rust that builds nudu (let chains in if/while need 1.88).
