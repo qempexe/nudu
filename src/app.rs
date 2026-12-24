@@ -1391,6 +1391,53 @@ mod tests {
         assert!(app.should_quit && app.sort == Sort::default());
     }
 
+    /// Throws thousands of keys at the browser, drawing at many sizes:
+    /// whatever is pressed on whatever window, nudu must not crash.
+    #[test]
+    fn random_keys_at_random_sizes_never_crash() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let keys: Vec<KeyCode> = " qjklhsncmdyoOaAxrgD?/S<Ge"
+            .chars()
+            .map(KeyCode::Char)
+            .chain([
+                KeyCode::Up,
+                KeyCode::Down,
+                KeyCode::PageDown,
+                KeyCode::PageUp,
+                KeyCode::Home,
+                KeyCode::End,
+                KeyCode::Enter,
+                KeyCode::Backspace,
+                KeyCode::Esc,
+                KeyCode::Delete,
+            ])
+            .collect();
+        // A tiny random generator with a fixed seed: failures repeat.
+        let mut seed = 0x2545_F491u64;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let mut app = app();
+        app.settings.read_only = false;
+        app.root.children[1].shared = 40;
+        app.root.shared = 40;
+        for _ in 0..2_000 {
+            press(&mut app, keys[random(keys.len())]);
+            // Never delete or scan for real in here.
+            let (w, h) = (1 + random(140) as u16, 1 + random(45) as u16);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+            app.deleting = None;
+            app.deleting_marks = false;
+            app.job = None;
+            app.should_quit = false;
+            app.relaunch_sudo = false;
+        }
+    }
+
     #[test]
     fn typing_narrows_the_list() {
         let mut app = app();

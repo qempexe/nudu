@@ -1191,7 +1191,7 @@ fn draw_owners(frame: &mut Frame, app: &mut App) {
         return;
     };
     let width = 72u16.min(frame.area().width);
-    let height = (view.rows.len() as u16 + 4).clamp(6, frame.area().height.saturating_sub(2));
+    let height = popup_height(view.rows.len(), frame.area().height.saturating_sub(2));
     let area = centered(frame.area(), width, height);
 
     // [▸ ][owner…][ size][ bar][ pct]
@@ -1252,7 +1252,7 @@ fn draw_drives(frame: &mut Frame, app: &mut App) {
     let icons = app.settings.icons;
     let Some(view) = &mut app.drives else { return };
     let width = 76u16.min(frame.area().width);
-    let height = (view.drives.len() as u16 + 4).clamp(6, frame.area().height);
+    let height = popup_height(view.drives.len(), frame.area().height);
     let area = centered(frame.area(), width, height);
 
     // Columns: [▸ ][icon ][mount point…][ type][ used / total][ gauge]
@@ -1645,6 +1645,12 @@ fn fit_left(text: &str, width: usize) -> String {
     }
     let tail: String = text.chars().skip(len - (width - 1)).collect();
     format!("…{tail}")
+}
+
+/// Room for `rows` lines, but never taller than the window.
+fn popup_height(rows: usize, available: u16) -> u16 {
+    let wanted = u16::try_from(rows + 4).unwrap_or(u16::MAX);
+    wanted.max(6).min(available)
 }
 
 /// A `width` x `height` rectangle in the middle of `area`.
